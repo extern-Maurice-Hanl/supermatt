@@ -79,13 +79,27 @@ test("Claude includes a timestamped queued command as user evidence", (t) => {
   const messages = [
     { cwd: "/workspace/project", type: "user", message: { role: "user", content: "Start" } },
     { type: "attachment", timestamp, attachment: { type: "queued_command", prompt: "Worker finished" } },
+    { type: "attachment", attachment: { type: "queued_command" } },
   ];
   writeFileSync(session, messages.map((message) => JSON.stringify(message)).join("\n"));
   const result = run(["--host", "claude", "--cwd", "/workspace/project", "--session", session]);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).sessions[0].records[1], {
+  const output = JSON.parse(result.stdout);
+  assert.deepEqual(output.sessions[0].records[1], {
     line: 2, kind: "user", text: "Worker finished", timestamp,
   });
+  assert.equal(output.gaps.length, 1);
+  assert.ok(output.gaps[0].includes(`${realpathSync(session)}:3`));
+});
+
+test("Claude requires the main transcript to start at the requested root even for an explicit path", (t) => {
+  const session = join(workspace(t), "nested.jsonl");
+  writeFileSync(session, JSON.stringify({
+    cwd: "/workspace/project/nested", type: "user", message: { role: "user", content: "Nested session" },
+  }));
+  const result = run(["--host", "claude", "--cwd", "/workspace/project", "--session", session]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /mismatched claude transcript/);
 });
 
 test("Claude rejects a transcript from another workspace", (t) => {
@@ -579,7 +593,7 @@ for (const [host, metadata, message, envKey] of [
     if (host === "claude") {
       const child = join(directory, "original-filename", "subagents", "child.jsonl");
       mkdirSync(dirname(child), { recursive: true });
-      writeFileSync(child, JSON.stringify({ ...metadata, isSidechain: true, message: { role: "assistant", content: "Resumed Claude child" } }));
+      writeFileSync(child, JSON.stringify({ ...metadata, cwd: "/workspace/project/nested", isSidechain: true, message: { role: "assistant", content: "Resumed Claude child" } }));
     }
 
     const result = run(["--host", host, "--cwd", "/workspace/project", "--session", "resumed-session"], {
